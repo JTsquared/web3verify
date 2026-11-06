@@ -129,7 +129,7 @@ client.on('interactionCreate', async interaction => {
 });
 
 // Bot ready event
-client.on('ready', () => {
+client.once('ready', () => {
   console.log(`Logged in as ${client.user.tag}!`);
   console.log(`Bot is in ${client.guilds.cache.size} servers`);
 

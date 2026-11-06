@@ -1,3 +1,15 @@
+const {ReadCache,getBatchContext}=require('./rpc-policy');
+const customHolderCache=new ReadCache({max:100});
+const holderQueryClients=new Map();
+function allowHolderQuery(ip){
+  const now=Date.now();
+  const previous=holderQueryClients.get(ip);
+  if(!previous||now-previous.at>=60000){
+    if(holderQueryClients.size>=1000)holderQueryClients.delete(holderQueryClients.keys().next().value);
+    holderQueryClients.set(ip,{at:now,count:1});return true;
+  }
+  return ++previous.count<=10;
+}
 const db = require('./database-mongo');
 const BlockchainService = require('./blockchain');
 const crypto = require('crypto');
@@ -321,14 +333,15 @@ async function checkWalletForObeezNft(walletAddress) {
   return (await getWalletObeezNftCount(walletAddress)) > 0;
 }
 
-async function getWalletObeezNftCount(walletAddress) {
+async function getWalletObeezNftCount(walletAddress, options = {}) {
   // Keep the saved holds_nft flag aligned with the live Obeez holder endpoint.
   // Discord role configs can contain unrelated ERC721 contracts.
   try {
     const result = await blockchainService.checkERC721Balance(
       walletAddress,
       OBEEZ_CONTRACT_ADDRESS,
-      '1'
+      '1',
+      {fresh:!getBatchContext(),...options}
     );
     return parseInt(result.balance, 10) || 0;
   } catch (error) {
@@ -365,6 +378,8 @@ async function getNftHolders(req, res) {
       return res.json({ success: true, holders, cached: true });
     }
 
+    if(!allowHolderQuery(req.ip||'unknown')){res.set('Retry-After','60');return res.status(429).json({error:'Too many custom holder queries; try again shortly'});}
+
     // Determine which contracts to check
     let contracts;
     if (contractAddress) {
@@ -393,6 +408,8 @@ async function getNftHolders(req, res) {
     }
 
     // For each registration, get their NFT count across the target contracts
+    const cacheKey='custom-holders:'+crypto.createHash('sha256').update(JSON.stringify([contracts,registrations.map(r=>[r.blaze_username,r.wallet_address])])).digest('hex');
+    const activeHolders=await customHolderCache.read(cacheKey,async()=>{
     const rpcFailures = [];
     const holdersWithCounts = await mapWithConcurrency(registrations, 3, async (holder) => {
       let nftCount = 0;
@@ -402,7 +419,8 @@ async function getNftHolders(req, res) {
           const result = await blockchainService.checkERC721Balance(
             holder.wallet_address,
             addr,
-            '1'
+            '1',
+            {useHolderList:true}
           );
           nftCount += parseInt(result.balance, 10) || 0;
         } catch (error) {
@@ -419,17 +437,14 @@ async function getNftHolders(req, res) {
 
     if (rpcFailures.length > 0) {
       console.error(`NFT holder lookup incomplete: ${rpcFailures.length} RPC check(s) failed; returning unknown instead of partial holder data`);
-      return res.status(503).json({
-        error: 'NFT balances are temporarily unavailable',
-        unknown: true,
-        failedChecks: rpcFailures.length
-      });
+      const error=new Error('NFT balances are temporarily unavailable');error.failedChecks=rpcFailures.length;throw error;
     }
 
-    const activeHolders = holdersWithCounts.filter(h => h.nftCount > 0);
-
-    res.json({ success: true, holders: activeHolders });
+    return holdersWithCounts.filter(h => h.nftCount > 0);
+    });
+    res.json({ success: true, holders: activeHolders, cached: true });
   } catch (error) {
+    if(error.failedChecks)return res.status(503).json({error:'NFT balances are temporarily unavailable',unknown:true,failedChecks:error.failedChecks});
     console.error('Error fetching NFT holders:', error);
     res.status(500).json({ error: 'Failed to fetch holders' });
   }

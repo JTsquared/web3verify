@@ -1,3 +1,4 @@
+const {withVerificationBatch,getRpcStats}=require('./rpc-policy');
 const cron = require('node-cron');
 const db = require('./database-mongo');
 const BlockchainService = require('./blockchain');
@@ -14,6 +15,7 @@ class VerificationService {
    * Runs every 24 hours by default
    */
   start(intervalHours = 24) {
+    if(this.job)return;
     // Cron format: minute hour day month dayOfWeek
     // Run at midnight every day for 24-hour interval
     const cronExpression = intervalHours === 24
@@ -29,7 +31,7 @@ class VerificationService {
     // A full startup scan can generate a large RPC burst after every restart.
     // Keep it opt-in; the daily schedule and per-registration checks remain.
     if (process.env.VERIFY_ON_STARTUP === 'true') {
-      setTimeout(() => {
+      this.startupTimer=setTimeout(() => {
         console.log('Running initial verification check (VERIFY_ON_STARTUP=true)...');
         this.runVerification();
       }, 10000);
@@ -48,6 +50,8 @@ class VerificationService {
     }
 
     this.isRunning = true;
+    const before=getRpcStats();
+    return withVerificationBatch(async()=>{
     console.log(`[${new Date().toISOString()}] Starting periodic verification...`);
 
     try {
@@ -84,7 +88,10 @@ class VerificationService {
       console.error('Error during verification run:', error);
     } finally {
       this.isRunning = false;
+      const after=getRpcStats();
+      console.log('[Verification RPC usage]',Object.fromEntries(Object.keys(after).map(key=>[key,after[key]-before[key]])));
     }
+    });
   }
 
   /**
@@ -267,8 +274,10 @@ class VerificationService {
    * Stop the verification service
    */
   stop() {
+    clearTimeout(this.startupTimer);
     if (this.job) {
       this.job.stop();
+      this.job=null;
       console.log('Verification service stopped');
     }
   }

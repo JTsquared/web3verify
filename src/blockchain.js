@@ -1,3 +1,5 @@
+const {getSharedRpc,getBatchContext,recordHolderSkip}=require('./rpc-policy');
+const {getHolderAddresses}=require('./nft-holders');
 const { ethers } = require('ethers');
 
 // Standard ERC20 ABI (just the balanceOf function)
@@ -25,7 +27,12 @@ const STAKING_ABI = [
 
 class BlockchainService {
   constructor(rpcUrl) {
-    this.provider = new ethers.JsonRpcProvider(rpcUrl);
+    this.shared = getSharedRpc(rpcUrl);
+    this.provider = this.shared.provider;
+  }
+
+  read(key,load,options={}) {
+    return this.shared.cache.read(`${this.shared.key}:${key}`,load,options);
   }
 
   /**
@@ -34,8 +41,8 @@ class BlockchainService {
   async checkERC20Balance(walletAddress, contractAddress, minBalance) {
     try {
       const contract = new ethers.Contract(contractAddress, ERC20_ABI, this.provider);
-      const balance = await contract.balanceOf(walletAddress);
-      const decimals = await contract.decimals();
+      const balance = await this.read(`balance:${contractAddress.toLowerCase()}:${walletAddress.toLowerCase()}`,()=>contract.balanceOf(walletAddress));
+      const decimals = await this.read(`decimals:${contractAddress.toLowerCase()}`,()=>contract.decimals(),{ttl:86400000});
 
       const formattedBalance = ethers.formatUnits(balance, decimals);
       const minBalanceFormatted = ethers.parseUnits(minBalance.toString(), decimals);
@@ -54,10 +61,21 @@ class BlockchainService {
   /**
    * Check ERC721 NFT balance
    */
-  async checkERC721Balance(walletAddress, contractAddress, minBalance = '1') {
+  async checkERC721Balance(walletAddress, contractAddress, minBalance = '1', options = {}) {
     try {
+      walletAddress=ethers.getAddress(walletAddress).toLowerCase();
+      contractAddress=ethers.getAddress(contractAddress).toLowerCase();
+      const useHolders=options.useHolderList??!!getBatchContext();
+      if(useHolders&&!options.fresh&&process.env.NFT_HOLDERS_ENABLED!=='false'){
+        let holders=null;
+        try{holders=await getHolderAddresses(contractAddress);}catch{/* An unavailable index is unknown, never proof of a zero balance. */}
+        if(holders&&!holders.has(walletAddress)){
+          recordHolderSkip();
+          return {hasBalance:0n>=BigInt(minBalance),balance:'0',required:minBalance};
+        }
+      }
       const contract = new ethers.Contract(contractAddress, ERC721_ABI, this.provider);
-      const balance = await contract.balanceOf(walletAddress);
+      const balance = await this.read(`balance:${contractAddress}:${walletAddress}`,()=>contract.balanceOf(walletAddress),options);
 
       const minBalanceBN = BigInt(minBalance);
 
@@ -79,7 +97,7 @@ class BlockchainService {
   async checkERC1155Balance(walletAddress, contractAddress, tokenId, minBalance = '1') {
     try {
       const contract = new ethers.Contract(contractAddress, ERC1155_ABI, this.provider);
-      const balance = await contract.balanceOf(walletAddress, tokenId);
+      const balance = await this.read(`erc1155:${contractAddress.toLowerCase()}:${walletAddress.toLowerCase()}:${tokenId}`,()=>contract.balanceOf(walletAddress,tokenId));
 
       const minBalanceBN = BigInt(minBalance);
 
@@ -106,25 +124,27 @@ class BlockchainService {
 
       // 1. Try userInfo() first (returns struct with amount field)
       try {
-        const userInfo = await contract.userInfo(walletAddress);
+        const userInfo = await this.read(`userinfo:${stakingContractAddress.toLowerCase()}:${walletAddress.toLowerCase()}`,()=>contract.userInfo(walletAddress));
         balance = userInfo[0]; // amount is the first field in the struct
         console.log(`Got staked balance from userInfo(): ${ethers.formatUnits(balance, 18)}`);
         return balance;
       } catch (userInfoError) {
+        if(!['CALL_EXCEPTION','BAD_DATA'].includes(userInfoError.code))throw userInfoError;
         console.log(`userInfo() failed, trying stakedBalanceOf(): ${userInfoError.message}`);
       }
 
       // 2. Try stakedBalanceOf()
       try {
-        balance = await contract.stakedBalanceOf(walletAddress);
+        balance = await this.read(`staked:${stakingContractAddress.toLowerCase()}:${walletAddress.toLowerCase()}`,()=>contract.stakedBalanceOf(walletAddress));
         console.log(`Got staked balance from stakedBalanceOf(): ${ethers.formatUnits(balance, 18)}`);
         return balance;
       } catch (stakedBalanceError) {
+        if(!['CALL_EXCEPTION','BAD_DATA'].includes(stakedBalanceError.code))throw stakedBalanceError;
         console.log(`stakedBalanceOf() failed, trying balanceOf(): ${stakedBalanceError.message}`);
       }
 
       // 3. Fall back to balanceOf()
-      balance = await contract.balanceOf(walletAddress);
+      balance = await this.read(`balance:${stakingContractAddress.toLowerCase()}:${walletAddress.toLowerCase()}`,()=>contract.balanceOf(walletAddress));
       console.log(`Got staked balance from balanceOf(): ${ethers.formatUnits(balance, 18)}`);
       return balance;
 
@@ -143,7 +163,7 @@ class BlockchainService {
       const contract = new ethers.Contract(contractAddress, ERC20_ABI, this.provider);
 
       // Get wallet balance
-      const walletBalance = await contract.balanceOf(walletAddress);
+      const walletBalance = await this.read(`balance:${contractAddress.toLowerCase()}:${walletAddress.toLowerCase()}`,()=>contract.balanceOf(walletAddress));
 
       // Get staked balance
       const stakedBalance = await this.getStakedBalance(walletAddress, stakingContractAddress);
@@ -151,7 +171,7 @@ class BlockchainService {
       // Add them together
       const totalBalance = walletBalance + stakedBalance;
 
-      const decimals = await contract.decimals();
+      const decimals = await this.read(`decimals:${contractAddress.toLowerCase()}`,()=>contract.decimals(),{ttl:86400000});
       const formattedBalance = ethers.formatUnits(totalBalance, decimals);
       const formattedWalletBalance = ethers.formatUnits(walletBalance, decimals);
       const formattedStakedBalance = ethers.formatUnits(stakedBalance, decimals);
@@ -173,7 +193,7 @@ class BlockchainService {
   /**
    * Verify a wallet address owns required tokens based on role config
    */
-  async verifyTokenRequirements(walletAddress, roleConfig) {
+  async verifyTokenRequirements(walletAddress, roleConfig, options = {}) {
     try {
       // Check based on token type
       switch (roleConfig.token_type) {
@@ -201,7 +221,8 @@ class BlockchainService {
           return await this.checkERC721Balance(
             walletAddress,
             roleConfig.contract_address,
-            roleConfig.min_balance
+            roleConfig.min_balance,
+            options
           );
 
         case 'ERC1155':

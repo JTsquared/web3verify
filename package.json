@@ -5,9 +5,17 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "nodemon src/index.js"
+    "dev": "nodemon src/index.js",
+    "test": "node --test test/*.test.cjs"
   },
-  "keywords": ["discord", "bot", "web3", "avalanche", "nft", "token-gating"],
+  "keywords": [
+    "discord",
+    "bot",
+    "web3",
+    "avalanche",
+    "nft",
+    "token-gating"
+  ],
   "author": "",
   "license": "MIT",
   "dependencies": {
