@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Web3Verify - Blaze Wallet Verification</title>
+  <title>Web3Verify - Wallet Verification</title>
   <style>
     * {
       margin: 0;
@@ -239,7 +239,7 @@
   <div class="container">
     <div class="logo">
       <h1>Web3Verify</h1>
-      <p class="subtitle">Wallet verification for Blaze</p>
+      <p class="subtitle">Wallet verification</p>
     </div>
 
     <!-- Loading state while validating token -->
@@ -254,14 +254,14 @@
     <div id="invalidState" class="hidden">
       <div class="invalid-token">
         <h2>Invalid or Expired Link</h2>
-        <p>This registration link is no longer valid. Please type <strong>!register</strong> again in the Blaze chat to get a new link.</p>
+        <p>This registration link is no longer valid. Please type <strong>!link</strong> again in the stream chat to get a new link.</p>
       </div>
     </div>
 
     <!-- Valid token - verification flow -->
     <div id="verifyFlow" class="hidden">
       <div class="user-info" id="userInfo">
-        <div class="label">Blaze Username</div>
+        <div class="label">Account Username</div>
         <div class="username" id="blazeUsername"></div>
       </div>
 
@@ -276,7 +276,7 @@
         </div>
         <div class="step">
           <div class="step-number" id="step3">3</div>
-          <div class="step-text">Confirm in Blaze chat</div>
+          <div class="step-text">Confirm in the stream chat</div>
         </div>
       </div>
 
@@ -292,10 +292,10 @@
 
       <div class="confirmation-box" id="confirmationBox">
         <h3>Wallet Verified!</h3>
-        <p>Go back to the Blaze chat and type this command:</p>
+        <p>Go back to the chat where you typed <strong>!link</strong> and use this code:</p>
         <div class="confirmation-code" id="confirmationCode"></div>
         <div class="confirmation-instruction">
-          Type <code>!confirm <span id="codeInline"></span></code> in the Blaze chat to complete registration.
+          Type <code>!confirm <span id="codeInline"></span></code> in that chat, from the same account, to complete registration.
           <br><br>
           This code expires in 10 minutes.
         </div>
